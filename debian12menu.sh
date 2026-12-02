@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Debian 12 VPS 综合运维管理脚本
+# Debian VPS 综合运维管理脚本
 # 文件名: debian12menu.sh
-# 快捷指令: /usr/local/bin/debian12
+# 快捷指令: /usr/local/bin/debian-vps-menu
 # ==============================================================================
 
 # ---------- 全局常量与配置 ----------
-SCRIPT_VERSION="1.4.1"
-SHORTCUT_PATH="/usr/local/bin/debian12"
-REPO_RAW_URL="https://raw.githubusercontent.com/365uncle/debian12menu/main/debian12menu.sh"
+SCRIPT_VERSION="1.5.0"
+SHORTCUT_PATH="/usr/local/bin/debian-vps-menu"
+UPDATE_REPO="hicocos/debian-vps-menu"
 REBOOT_CRON_TAG="# debian12menu-auto-reboot"
 PREVIEW_MODE=0
+DEBIAN_VERSION=""
 _SSH_ACTIVE_BACKUP_DIR=""
 _SSH_ABORT=0
 
@@ -47,7 +48,7 @@ show_help() {
     cat <<EOF
 用法: $(basename "$0") [选项]
 
-Debian 12 VPS 综合运维管理脚本 (v${SCRIPT_VERSION})
+Debian VPS 综合运维管理脚本 (v${SCRIPT_VERSION})
 
 选项:
   -p, --preview   强制启用纯菜单 UI 预览模式（仅模拟提示，不修改本机系统）
@@ -55,11 +56,11 @@ Debian 12 VPS 综合运维管理脚本 (v${SCRIPT_VERSION})
   -h, --help      显示本帮助信息并退出
 
 说明:
-  在非 Linux 环境（如 Windows Git Bash / macOS）下运行将自动进入预览模式。
+  支持 Debian 12 和 Debian 13。其他系统自动进入预览模式。
 EOF
 }
 
-# 初始化运行模式：支持 --help / --version / --preview 参数，或在非 Linux 环境自动进入纯菜单 UI 预览模式
+# 根据系统版本和参数选择运行模式
 init_runtime_mode() {
     local arg
     for arg in "$@"; do
@@ -81,12 +82,17 @@ init_runtime_mode() {
         esac
     done
 
-    local os_name
-    os_name="$(uname -s 2>/dev/null || echo unknown)"
-    if [[ "$PREVIEW_MODE" -eq 0 && "$os_name" != "Linux" ]]; then
+    local ID="" VERSION_ID=""
+    if [[ -r /etc/os-release ]]; then
+        . /etc/os-release
+        case "$ID:$VERSION_ID" in
+            debian:12|debian:13) DEBIAN_VERSION="$VERSION_ID" ;;
+        esac
+    fi
+
+    if [[ "$PREVIEW_MODE" -eq 0 && -z "$DEBIAN_VERSION" ]]; then
         PREVIEW_MODE=1
-        echo -e "${YELLOW}【本地预览模式】检测到非 Linux 环境 (${os_name})，已自动进入纯菜单 UI 预览模式。${PLAIN}"
-        echo -e "${YELLOW}所有各级菜单可正常交互跳转，点击具体功能仅打印模拟提示，不会修改本机系统。${PLAIN}"
+        echo -e "${YELLOW}当前系统已进入预览模式。实际运维操作支持 Debian 12 和 Debian 13。${PLAIN}"
     elif [[ "$PREVIEW_MODE" -eq 1 ]]; then
         echo -e "${YELLOW}【本地预览模式】已通过 --preview 参数启用纯菜单 UI 预览模式（仅模拟提示，不修改系统）。${PLAIN}"
     fi
@@ -97,7 +103,7 @@ run_or_preview() {
     local label="$1"
     local fn="$2"
     if [[ "$PREVIEW_MODE" -eq 1 ]]; then
-        echo -e "${YELLOW}【预览模式】模拟执行：${label}（正式部署到 Debian 12 VPS 后将执行真实业务逻辑，当前不会修改本机系统）${PLAIN}"
+        echo -e "${YELLOW}【预览模式】模拟执行：${label}${PLAIN}"
         return 0
     fi
     "$fn"
@@ -201,39 +207,49 @@ get_current_timezone() {
     return 1
 }
 
-# 确保 /etc/nftables.conf 存在、包含 shebang 与 /etc/nftables.d/*.nft 引入，并启用 nftables 开机自启
+# 让独立规则文件在开机时由 nftables 加载
 ensure_nftables_main_conf() {
-    local main_conf="/etc/nftables.conf"
-    if [[ ! -f "$main_conf" ]]; then
-        cat > "$main_conf" <<'EOF'
-#!/usr/sbin/nft -f
-
-include "/etc/nftables.d/*.nft"
-EOF
-        chmod 755 "$main_conf"
-    else
-        local first_line
-        first_line="$(head -n 1 "$main_conf" 2>/dev/null || true)"
-        if [[ "$first_line" != "#!/usr/sbin/nft -f" ]]; then
-            local tmp_nft
-            tmp_nft="$(mktemp)" || return 1
-            {
-                echo "#!/usr/sbin/nft -f"
-                cat "$main_conf"
-            } > "$tmp_nft" && cat "$tmp_nft" > "$main_conf"
-            rm -f "$tmp_nft"
-        fi
-
-        if ! grep -qE '^[[:space:]]*include[[:space:]]+"/etc/nftables\.d/\*\.nft"' "$main_conf"; then
-            printf '\ninclude "/etc/nftables.d/*.nft"\n' >> "$main_conf"
-        fi
+    local main_conf=/etc/nftables.conf
+    if [[ -f "$main_conf" ]] && grep -qE '^[[:space:]]*include[[:space:]]+"/etc/nftables\.d/\*\.nft"' "$main_conf"; then
+        return 0
     fi
-
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl enable --now nftables >/dev/null 2>&1 \
-            || echo -e "${YELLOW}警告：systemctl enable --now nftables 执行异常，请稍后检查服务状态。${PLAIN}"
-    fi
+    printf '\ninclude "/etc/nftables.d/*.nft"\n' >> "$main_conf"
 }
+
+# 应用专属表，失败时还原原来的规则文件。
+apply_nftables_rule() (
+    local rule_file="$1"
+    local work_dir
+    mkdir -p /etc/nftables.d || return 1
+    work_dir="$(mktemp -d /etc/nftables.d/.debian-vps-menu.XXXXXX)" || return 1
+    trap 'rm -rf -- "$work_dir"' EXIT
+
+    cat > "$work_dir/rule" || return 1
+    nft -c -f "$work_dir/rule" || return 1
+
+    exec 9>/run/lock/debian-vps-menu-nftables.lock || return 1
+    flock 9 || return 1
+    if [[ -e "$rule_file" || -L "$rule_file" ]]; then
+        cp -a -- "$rule_file" "$work_dir/previous" || return 1
+    fi
+    ensure_nftables_main_conf || return 1
+    mv -fT -- "$work_dir/rule" "$rule_file" || return 1
+
+    if ! nft -c -f /etc/nftables.conf || ! nft -f "$rule_file"; then
+        if [[ -e "$work_dir/previous" || -L "$work_dir/previous" ]]; then
+            mv -fT -- "$work_dir/previous" "$rule_file"
+        else
+            rm -f -- "$rule_file"
+        fi
+        return 1
+    fi
+
+    # 启动 Debian 默认的 nftables 服务会载入含 flush ruleset 的主配置。
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl enable nftables >/dev/null 2>&1 \
+            || echo -e "${YELLOW}警告：当前规则已加载，但设置 nftables 开机自启失败。${PLAIN}"
+    fi
+)
 
 # 优先使用 reload 重载 SSH 配置（不中断监听），不支持或失败时回退 restart
 reload_or_restart_ssh_service() {
@@ -549,26 +565,18 @@ detect_ssh_authorized_keys() {
 }
 
 # ==============================================================================
-# 快捷指令自动注册 & 脚本自更新
-# 设计说明：
-#   - 每次启动检测 /usr/local/bin/debian12 是否存在且可执行。
-#   - 若当前通过本地真实文件运行（非 /dev/fd/ 或 /proc/*/fd/ 进程替换），
-#     优先直接拷贝自身到 /usr/local/bin/debian12；
-#   - 若通过 `bash <(curl ...)` 远程拉取运行，则从 $REPO_RAW_URL 下载写入并赋权。
+# 快捷指令自动注册和私有仓库更新
 # ==============================================================================
 download_script_to_temp() {
     local target_tmp="$1"
-    if [[ "$REPO_RAW_URL" == *"<你的GitHub用户名>"* || "$REPO_RAW_URL" == *"<仓库名>"* ]]; then
-        echo -e "${YELLOW}提示：REPO_RAW_URL 仍为占位符，尚未配置真实 GitHub Raw 链接。${PLAIN}"
-        return 2
+    if ! command -v gh >/dev/null 2>&1; then
+        echo -e "${RED}菜单更新需要能访问 ${UPDATE_REPO} 的 GitHub CLI。也可从本地仓库更新。${PLAIN}"
+        return 1
     fi
-
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$REPO_RAW_URL" -o "$target_tmp" || return 1
-    elif command -v wget >/dev/null 2>&1; then
-        wget -qO "$target_tmp" "$REPO_RAW_URL" || return 1
-    else
-        echo -e "${RED}错误：系统中未找到 curl 或 wget，无法远程下载脚本。${PLAIN}"
+    if ! GH_PROMPT_DISABLED=1 gh api --hostname github.com \
+        -H 'Accept: application/vnd.github.raw+json' \
+        "repos/${UPDATE_REPO}/contents/debian12menu.sh" > "$target_tmp"; then
+        echo -e "${RED}读取私有仓库失败。请检查当前运行用户的 GitHub 仓库权限。${PLAIN}"
         return 1
     fi
 
@@ -603,41 +611,20 @@ install_shortcut() {
     local self_path="${BASH_SOURCE[0]:-$0}"
     if [[ -f "$self_path" && "$self_path" != /dev/fd/* && "$self_path" != /proc/*/fd/* ]]; then
         if install -m 755 "$self_path" "$SHORTCUT_PATH"; then
-            echo -e "${GREEN}已自动注册快捷指令：后续在终端直接输入 debian12 即可呼出本菜单。${PLAIN}"
+            echo -e "${GREEN}已自动注册快捷指令 ${SHORTCUT_PATH##*/}。${PLAIN}"
         else
             echo -e "${YELLOW}警告：复制脚本至 ${SHORTCUT_PATH} 失败，不影响本次运行。${PLAIN}"
         fi
         return 0
     fi
 
-    # 启动静默检测：若缺少 curl（用于远程拉取注册快捷指令），提示并自动补装 curl；已安装则跳过
-    if ! command -v curl >/dev/null 2>&1; then
-        echo -e "${YELLOW}检测到缺少 curl，正在自动补装以便注册快捷指令，请稍候...${PLAIN}"
-        if ! (apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl >/dev/null 2>&1); then
-            echo -e "${YELLOW}警告：自动补装 curl 失败，将尝试使用其他可用方式继续。${PLAIN}"
-        fi
-    fi
-
-    local tmp_script
-    tmp_script="$(mktemp)" || return 0
-    if download_script_to_temp "$tmp_script"; then
-        if install -m 755 "$tmp_script" "$SHORTCUT_PATH"; then
-            rm -f "$tmp_script"
-            echo -e "${GREEN}已从远程仓库自动注册快捷指令：后续直接输入 debian12 即可呼出本菜单。${PLAIN}"
-        else
-            rm -f "$tmp_script"
-            echo -e "${YELLOW}警告：写入 ${SHORTCUT_PATH} 失败，不影响本次运行。${PLAIN}"
-        fi
-    else
-        rm -f "$tmp_script"
-        echo -e "${YELLOW}提示：跳过自动注册 ${SHORTCUT_PATH}（请确认 REPO_RAW_URL 已指向有效地址）。${PLAIN}"
-    fi
+    echo -e "${YELLOW}请从本地仓库运行 debian12menu.sh 以注册快捷指令。${PLAIN}"
 }
 
 update_self() {
     require_root || return 1
 
-    echo -e "${CYAN}正在从远程仓库拉取最新版脚本：${REPO_RAW_URL}${PLAIN}"
+    echo -e "${CYAN}正在读取 ${UPDATE_REPO} 中的菜单版本。${PLAIN}"
     local tmp_script
     tmp_script="$(mktemp)" || {
         echo -e "${RED}创建临时文件失败。${PLAIN}"
@@ -682,12 +669,19 @@ update_self() {
             ;;
     esac
 
-    if [[ -f "$SHORTCUT_PATH" ]]; then
-        cp -a "$SHORTCUT_PATH" "${SHORTCUT_PATH}.bak" 2>/dev/null || true
+    local next_script
+    if ! next_script="$(mktemp "${SHORTCUT_PATH}.XXXXXX")"; then
+        rm -f -- "$tmp_script"
+        return 1
     fi
 
-    if ! install -m 755 "$tmp_script" "$SHORTCUT_PATH"; then
-        rm -f "$tmp_script"
+    if [[ -f "$SHORTCUT_PATH" ]] && ! cp -a -- "$SHORTCUT_PATH" "${SHORTCUT_PATH}.bak"; then
+        rm -f -- "$tmp_script" "$next_script"
+        echo -e "${RED}备份现有快捷指令失败，已取消更新。${PLAIN}"
+        return 1
+    fi
+    if ! install -m 755 "$tmp_script" "$next_script" || ! mv -fT -- "$next_script" "$SHORTCUT_PATH"; then
+        rm -f -- "$tmp_script" "$next_script"
         echo -e "${RED}覆盖更新 ${SHORTCUT_PATH} 失败。${PLAIN}"
         return 1
     fi
@@ -1560,15 +1554,11 @@ system_patch_and_upgrade() {
 system_nftables_forward() {
     require_root || return 1
 
-    echo -e "${CYAN}[3.2] 正在安装并启用 nftables...${PLAIN}"
-    if ! apt-get update || ! DEBIAN_FRONTEND=noninteractive apt-get install -y nftables; then
-        echo -e "${RED}nftables 安装失败，请检查网络或软件源配置。${PLAIN}"
-        return 1
-    fi
-
-    if command -v systemctl >/dev/null 2>&1; then
-        if ! systemctl enable --now nftables; then
-            echo -e "${YELLOW}警告：systemctl enable --now nftables 执行异常，请稍后检查服务状态。${PLAIN}"
+    if ! command -v nft >/dev/null 2>&1; then
+        echo -e "${CYAN}[3.2] 正在安装 nftables...${PLAIN}"
+        if ! apt-get update || ! DEBIAN_FRONTEND=noninteractive apt-get install -y nftables; then
+            echo -e "${RED}nftables 安装失败，请检查网络或软件源配置。${PLAIN}"
+            return 1
         fi
     fi
 
@@ -1617,14 +1607,8 @@ system_nftables_forward() {
         echo -e "${CYAN}将生成精准 IPv4 转发规则：${nat_rule}${PLAIN}"
     fi
 
-    # 写入独立规则文件 /etc/nftables.d/hy2_nat.nft
-    mkdir -p /etc/nftables.d || {
-        echo -e "${RED}创建目录 /etc/nftables.d 失败。${PLAIN}"
-        return 1
-    }
-
     local rule_file="/etc/nftables.d/hy2_nat.nft"
-    cat > "$rule_file" <<EOF
+    if ! apply_nftables_rule "$rule_file" <<EOF
 # Managed by debian12menu.sh - UDP Port Hopping NAT
 table inet hy2_nat
 delete table inet hy2_nat
@@ -1636,20 +1620,8 @@ table inet hy2_nat {
     }
 }
 EOF
-
-    # 检查并维护主配置文件 /etc/nftables.conf 并确保开机自启（不破坏原有规则）
-    local main_conf="/etc/nftables.conf"
-    ensure_nftables_main_conf || return 1
-
-    # 语法预检并加载生效
-    echo -e "${CYAN}正在执行 nftables 语法预检 (nft -c -f ${main_conf})...${PLAIN}"
-    if ! nft -c -f "$main_conf"; then
-        echo -e "${RED}nftables 语法校验失败，规则未应用，请检查 ${main_conf} 与 ${rule_file}。${PLAIN}"
-        return 1
-    fi
-
-    if ! nft -f "$main_conf"; then
-        echo -e "${RED}应用 nftables 规则失败。${PLAIN}"
+    then
+        echo -e "${RED}应用 UDP 转发规则失败，请检查上方输出。${PLAIN}"
         return 1
     fi
 
@@ -2831,12 +2803,7 @@ wg_configure_nat() {
         fi
     fi
 
-    mkdir -p /etc/nftables.d || {
-        echo -e "${RED}创建目录 /etc/nftables.d 失败。${PLAIN}"
-        return 1
-    }
-
-    cat > "$nat_file" <<EOF
+    if ! apply_nftables_rule "$nat_file" <<EOF
 # Managed by debian12menu.sh - WireGuard Server NAT
 table inet wg_nat
 delete table inet wg_nat
@@ -2848,16 +2815,9 @@ table inet wg_nat {
     }
 }
 EOF
-
-    ensure_nftables_main_conf || { rm -f "$nat_file"; return 1; }
-    # 仅校验并加载 WG 专属规则文件（严禁全量重载 /etc/nftables.conf 中可能含 flush ruleset 的指令以免中断其他表）
-    if ! nft -c -f "$nat_file" || ! nft -f "$nat_file"; then
-        rm -f "$nat_file"
-        echo -e "${RED}WireGuard NAT 规则校验或加载失败，已清理异常规则文件 ${nat_file}。${PLAIN}"
+    then
+        echo -e "${RED}应用 WireGuard NAT 规则失败，请检查上方输出。${PLAIN}"
         return 1
-    fi
-    if ! nft -c -f /etc/nftables.conf >/dev/null 2>&1; then
-        echo -e "${YELLOW}警告：table inet wg_nat 已即时生效，但 /etc/nftables.conf 存在语法警告，请人工核查开机持久化配置。${PLAIN}"
     fi
 
     echo -e "${GREEN}已成功配置并持久化 WireGuard nftables NAT (${nat_file})。${PLAIN}"
@@ -3125,13 +3085,14 @@ menu_software() {
 # 主菜单
 # ==============================================================================
 main_menu() {
+    local system_label="Debian${DEBIAN_VERSION:+ $DEBIAN_VERSION}"
     local mode_tag=""
     [[ "$PREVIEW_MODE" -eq 1 ]] && mode_tag=" [预览模式]"
 
     while true; do
         echo ""
         echo -e "${GREEN}========================================${PLAIN}"
-        echo -e "${GREEN}  Debian 12 VPS 运维管理菜单 (${SCRIPT_VERSION})${mode_tag}${PLAIN}"
+        echo -e "${GREEN}  ${system_label} VPS 运维管理菜单 (${SCRIPT_VERSION})${mode_tag}${PLAIN}"
         echo -e "${GREEN}========================================${PLAIN}"
         echo "  1. 检测类"
         echo "  2. 配置类"
@@ -3162,7 +3123,7 @@ main_menu() {
                 pause_and_continue
                 ;;
             0)
-                echo -e "${YELLOW}已退出 Debian 12 运维管理菜单。${PLAIN}"
+                echo -e "${YELLOW}已退出 Debian VPS 运维管理菜单。${PLAIN}"
                 exit 0
                 ;;
             *)
