@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -e
+
+menu_script="$(mktemp)"
+trap 'rm -f -- "$menu_script"' EXIT
+curl -fsSL -o "$menu_script" \
+    https://raw.githubusercontent.com/hicocos/debian-vps-menu/main/debian12menu.sh
+bash "$menu_script" "$@"

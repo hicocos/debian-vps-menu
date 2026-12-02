@@ -2,12 +2,12 @@
 # ==============================================================================
 # Debian VPS 综合运维管理脚本
 # 文件名: debian12menu.sh
-# 快捷指令: /usr/local/bin/debian-vps-menu
+# 快捷指令: /usr/local/bin/13
 # ==============================================================================
 
 # ---------- 全局常量与配置 ----------
-SCRIPT_VERSION="1.5.2"
-SHORTCUT_PATH="/usr/local/bin/debian-vps-menu"
+SCRIPT_VERSION="1.5.3"
+SHORTCUT_PATH="/usr/local/bin/13"
 UPDATE_URL="https://raw.githubusercontent.com/hicocos/debian-vps-menu/main/debian12menu.sh"
 REBOOT_CRON_TAG="# debian12menu-auto-reboot"
 PREVIEW_MODE=0
