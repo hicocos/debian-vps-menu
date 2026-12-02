@@ -8,7 +8,7 @@
 # ---------- 全局常量与配置 ----------
 SCRIPT_VERSION="1.5.3"
 SHORTCUT_PATH="/usr/local/bin/13"
-UPDATE_URL="https://raw.githubusercontent.com/hicocos/debian-vps-menu/main/debian12menu.sh"
+UPDATE_URL="https://raw.githubusercontent.com/hicocos/debian-vps-menu/refs/heads/main/debian12menu.sh"
 REBOOT_CRON_TAG="# debian12menu-auto-reboot"
 PREVIEW_MODE=0
 DEBIAN_VERSION=""
