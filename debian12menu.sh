@@ -6,9 +6,9 @@
 # ==============================================================================
 
 # ---------- 全局常量与配置 ----------
-SCRIPT_VERSION="1.5.1"
+SCRIPT_VERSION="1.5.2"
 SHORTCUT_PATH="/usr/local/bin/debian-vps-menu"
-UPDATE_REPO="hicocos/debian-vps-menu"
+UPDATE_URL="https://raw.githubusercontent.com/hicocos/debian-vps-menu/main/debian12menu.sh"
 REBOOT_CRON_TAG="# debian12menu-auto-reboot"
 PREVIEW_MODE=0
 DEBIAN_VERSION=""
@@ -565,18 +565,16 @@ detect_ssh_authorized_keys() {
 }
 
 # ==============================================================================
-# 快捷指令自动注册和私有仓库更新
+# 快捷指令自动注册和菜单更新
 # ==============================================================================
 download_script_to_temp() {
     local target_tmp="$1"
-    if ! command -v gh >/dev/null 2>&1; then
-        echo -e "${RED}菜单更新需要能访问 ${UPDATE_REPO} 的 GitHub CLI。也可从本地仓库更新。${PLAIN}"
-        return 1
-    fi
-    if ! GH_PROMPT_DISABLED=1 gh api --hostname github.com \
-        -H 'Accept: application/vnd.github.raw+json' \
-        "repos/${UPDATE_REPO}/contents/debian12menu.sh" > "$target_tmp"; then
-        echo -e "${RED}读取私有仓库失败。请检查当前运行用户的 GitHub 仓库权限。${PLAIN}"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL -o "$target_tmp" "$UPDATE_URL" || return 1
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$target_tmp" "$UPDATE_URL" || return 1
+    else
+        echo -e "${RED}菜单更新需要 curl 或 wget。${PLAIN}"
         return 1
     fi
 
@@ -624,7 +622,7 @@ install_shortcut() {
 update_self() {
     require_root || return 1
 
-    echo -e "${CYAN}正在读取 ${UPDATE_REPO} 中的菜单版本。${PLAIN}"
+    echo -e "${CYAN}正在检查 GitHub 上的菜单版本。${PLAIN}"
     local tmp_script
     tmp_script="$(mktemp)" || {
         echo -e "${RED}创建临时文件失败。${PLAIN}"

@@ -6,7 +6,15 @@
 
 ## 运行
 
-从有权限访问私有仓库的终端克隆，再预览菜单。
+在 Debian 12 或 13 上以 root 运行。
+
+```bash
+curl -fsSLo debian12menu.sh https://raw.githubusercontent.com/hicocos/debian-vps-menu/main/debian12menu.sh && bash debian12menu.sh
+```
+
+首次运行会注册 `debian-vps-menu` 快捷命令。普通用户可直接运行脚本查看系统状态。
+
+克隆仓库后也可预览菜单。
 
 ```bash
 git clone https://github.com/hicocos/debian-vps-menu.git
@@ -14,11 +22,9 @@ cd debian-vps-menu
 bash debian12menu.sh --preview
 ```
 
-在 Debian 12 或 13 上以 root 运行 `bash debian12menu.sh`。首次运行会注册 `debian-vps-menu` 快捷命令。普通用户可直接运行脚本查看系统状态。
-
 ## 更新
 
-菜单的「9. 更新本菜单脚本到最新版」使用运行用户的 GitHub CLI 凭据读取私有仓库。也可在本地仓库执行 `git pull --ff-only`，再以 root 执行 `install -m 755 debian12menu.sh /usr/local/bin/debian-vps-menu` 更新已安装的快捷命令。
+菜单的「9. 更新本菜单脚本到最新版」从 GitHub 公共地址下载脚本。也可在本地仓库执行 `git pull --ff-only`，再以 root 执行 `install -m 755 debian12menu.sh /usr/local/bin/debian-vps-menu` 更新已安装的快捷命令。
 
 ## 验证
 
