@@ -6,7 +6,7 @@
 # ==============================================================================
 
 # ---------- 全局常量与配置 ----------
-SCRIPT_VERSION="1.5.0"
+SCRIPT_VERSION="1.5.1"
 SHORTCUT_PATH="/usr/local/bin/debian-vps-menu"
 UPDATE_REPO="hicocos/debian-vps-menu"
 REBOOT_CRON_TAG="# debian12menu-auto-reboot"
@@ -1514,6 +1514,32 @@ config_set_timezone() {
 # 3. 系统类 - 功能实现
 # ==============================================================================
 
+# 3.3 查看系统状态
+system_show_status() {
+    local timezone
+    timezone="$(get_current_timezone)" || timezone="$(date '+%Z %z')"
+
+    printf '\n系统状态\n'
+    printf '系统 Debian %s\n' "$DEBIAN_VERSION"
+    printf '主机名 %s\n内核 %s\n时区 %s\n' "$(hostname)" "$(uname -r)" "$timezone"
+    awk '
+        /^MemTotal:/ { total = $2 }
+        /^MemAvailable:/ { available = $2 }
+        END { printf "内存可用 %.0f MiB / %.0f MiB\n", available / 1024, total / 1024 }
+    ' /proc/meminfo
+    printf '\n根文件系统\n'
+    df -hP /
+
+    if [[ -d /run/systemd/system ]]; then
+        printf '\n服务状态\n'
+        local unit state
+        for unit in ssh.service ssh.socket cron.service nftables.service wg-quick@wg0.service; do
+            state="$(systemctl is-active "$unit")" || true
+            printf '%s %s\n' "$unit" "$state"
+        done
+    fi
+}
+
 # 3.1 Debian 漏洞修补与系统升级
 system_patch_and_upgrade() {
     require_root || return 1
@@ -2998,11 +3024,12 @@ menu_system() {
         echo -e "${CYAN}========================================${PLAIN}"
         echo "  1. Debian 漏洞修补与系统升级"
         echo "  2. 安装并配置 nftables 端口转发"
+        echo "  3. 查看系统状态（只读）"
         echo "----------------------------------------"
         echo "  0. 返回上一级"
         echo -e "${CYAN}========================================${PLAIN}"
         local choice=""
-        read_menu_choice "请输入选项 [0-2]: " choice || return 0
+        read_menu_choice "请输入选项 [0-3]: " choice || return 0
 
         case "$choice" in
             1)
@@ -3013,11 +3040,15 @@ menu_system() {
                 run_or_preview "3.2 安装并配置 nftables 端口转发" system_nftables_forward
                 pause_and_continue
                 ;;
+            3)
+                run_or_preview "3.3 查看系统状态" system_show_status
+                pause_and_continue
+                ;;
             0)
                 return 0
                 ;;
             *)
-                echo -e "${RED}无效输入，请输入 0-2 之间的数字。${PLAIN}"
+                echo -e "${RED}无效输入，请输入 0-3 之间的数字。${PLAIN}"
                 ;;
         esac
     done
