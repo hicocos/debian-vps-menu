@@ -2,6 +2,8 @@
 
 2026-12-02 在 Debian 13.8（trixie）amd64 的 QEMU 虚拟机实测。内核为 `6.12.118+deb13-cloud-amd64`，SSH 使用 systemd 的 `ssh.service`。复刻基线为上游 v1.4.1，二开版本为 v1.5.1。另用 Debian 12 容器验证菜单启动和快捷命令注册。[原版脚本](https://github.com/365uncle/debian12menu/blob/cd151081c83628c3ac390ff67b6a72c67d2e4ca8/debian12menu.sh)
 
+下表保留 v1.5.1 当时的命令和结果。v1.5.3 起快捷命令为 `13`。v1.5.4 起，仓库启动器和菜单 9 都校验菜单正文的 SHA-256。维护者修改 `debian12menu.sh` 后，请在仓库根目录运行 `sha256sum debian12menu.sh > debian12menu.sh.sha256`，将正文和摘要放入同一提交。
+
 | 菜单 | Debian 13 结果 | 实测范围 |
 | --- | --- | --- |
 | 主菜单、退出和快捷命令 | 通过 | 原版可直接启动并注册 `debian12`。二开版识别 Debian 13 并注册 `debian-vps-menu`，27 个原有入口和新增入口均通过预览导航。 |

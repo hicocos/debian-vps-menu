@@ -6,7 +6,7 @@
 # ==============================================================================
 
 # ---------- 全局常量与配置 ----------
-SCRIPT_VERSION="1.5.3"
+SCRIPT_VERSION="1.5.4"
 SHORTCUT_PATH="/usr/local/bin/13"
 UPDATE_URL="https://raw.githubusercontent.com/hicocos/debian-vps-menu/refs/heads/main/debian12menu.sh"
 REBOOT_CRON_TAG="# debian12menu-auto-reboot"
@@ -567,126 +567,139 @@ detect_ssh_authorized_keys() {
 # ==============================================================================
 # 快捷指令自动注册和菜单更新
 # ==============================================================================
-download_script_to_temp() {
-    local target_tmp="$1"
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -o "$target_tmp" "$UPDATE_URL" || return 1
-    elif command -v wget >/dev/null 2>&1; then
-        wget -qO "$target_tmp" "$UPDATE_URL" || return 1
-    else
-        echo -e "${RED}菜单更新需要 curl 或 wget。${PLAIN}"
-        return 1
-    fi
-
-    # 基本完整性与语法校验，防止下载到 404 HTML 页面覆盖本地脚本
-    if [[ ! -s "$target_tmp" ]] || ! head -n 1 "$target_tmp" | grep -qE '^#!/.*(bash|sh)'; then
-        echo -e "${RED}错误：下载内容不是有效的 Shell 脚本，已放弃写入。${PLAIN}"
-        return 1
-    fi
-
-    if ! bash -n "$target_tmp" 2>/dev/null; then
-        echo -e "${RED}错误：下载的脚本未通过 bash -n 语法校验，已放弃写入。${PLAIN}"
-        return 1
-    fi
-
-    return 0
+menu_version() {
+    # 只读固定格式的版本声明，不执行待检查文件。
+    local line pattern='^SCRIPT_VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$'
+    line=$(grep -- '^SCRIPT_VERSION=' "$1") && [[ $line =~ $pattern ]] || return 1
+    echo "${BASH_REMATCH[1]}"
 }
+
+fetch_menu_file() {
+    local url="$1" output="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --proto '=https' --proto-redir '=https' -o "$output" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget --max-redirect=0 -qO "$output" "$url"
+    else
+        echo '菜单更新需要 curl 或 wget。' >&2
+        return 1
+    fi
+}
+
+# 首次安装和更新共用发布步骤。返回 3 表示主动跳过，1 表示失败。
+activate_shortcut() (
+    local source="$1" mode="$2" dir="${SHORTCUT_PATH%/*}"
+    local version installed="" answer="" stage reported pending=0
+    exec 9<"$dir" && flock -nx 9 || { echo '无法锁定快捷命令目录，请稍后重试。' >&2; return 1; }
+    if [[ "$mode" == install && -x "$SHORTCUT_PATH" ]]; then return 3; fi
+    if [[ -L "$SHORTCUT_PATH" || ( -e "$SHORTCUT_PATH" && ! -f "$SHORTCUT_PATH" ) ]]; then
+        echo "目标不是普通文件，已取消写入 $SHORTCUT_PATH。" >&2
+        return 1
+    fi
+    if ! version=$(menu_version "$source") || [[ $(head -n 1 -- "$source") != '#!/usr/bin/env bash' ]] || ! bash -n "$source"; then
+        echo '菜单脚本格式、版本或 Bash 语法无效。' >&2
+        return 1
+    fi
+    if [[ -f "$SHORTCUT_PATH" ]]; then
+        installed=$(menu_version "$SHORTCUT_PATH") || { echo '无法识别现有快捷命令，已保留原文件。' >&2; return 1; }
+    fi
+    if dpkg --compare-versions "$version" lt "$SCRIPT_VERSION" ||
+        { [[ -n "$installed" ]] && dpkg --compare-versions "$version" lt "$installed"; }; then
+        echo "已阻止降级到 v$version（运行版 $SCRIPT_VERSION，已安装 ${installed:-无}）。"
+        return 3
+    fi
+    if [[ "$mode" == update ]]; then
+        if [[ -x "$SHORTCUT_PATH" ]] && cmp -s -- "$source" "$SHORTCUT_PATH"; then
+            echo "已安装的 v$version 与远端内容一致，无需更新。"
+            return 3
+        fi
+        if [[ "$installed" == "$version" ]]; then
+            echo "v$version 版本相同但文件内容不同，更新将覆盖本地修改。"
+        else
+            echo "已安装 ${installed:-无}，远端 v$version。"
+        fi
+        read_menu_choice "确认备份、更新并重启菜单？[y/N]: " answer || answer=""
+        [[ "${answer,,}" == y ]] || { echo '已取消更新。'; return 3; }
+    elif [[ -n "$installed" ]]; then
+        echo "已保留现有文件 $SHORTCUT_PATH。需要修复时，请选菜单 9。"
+        return 3
+    fi
+
+    stage=$(mktemp -d -- "$dir/.13.XXXXXXXX") || return 1
+    finish_activation() {
+        trap '' HUP INT TERM
+        # mv 成功后暂存文件消失；失败或可捕获中断时才恢复。
+        if (( pending )) && [[ ! -e "$stage/13" ]]; then
+            if [[ -n "$installed" ]]; then
+                if mv -fT -- "$SHORTCUT_PATH.bak" "$SHORTCUT_PATH"; then
+                    echo "已恢复旧版 v$installed。" >&2
+                else
+                    echo "自动恢复失败，旧版仍在 $SHORTCUT_PATH.bak，请手工恢复。" >&2
+                fi
+            else
+                rm -f -- "$SHORTCUT_PATH" || echo "清理失败，请检查 $SHORTCUT_PATH。" >&2
+            fi
+        fi
+        rm -rf -- "$stage"
+    }
+    trap finish_activation EXIT
+    trap 'exit 1' HUP INT TERM
+    install -m 755 -- "$source" "$stage/13" || return 1
+    if [[ -n "$installed" ]]; then
+        cp -p -- "$SHORTCUT_PATH" "$stage/old" &&
+            mv -fT -- "$stage/old" "$SHORTCUT_PATH.bak" || { echo '备份失败，已取消更新。' >&2; return 1; }
+    fi
+    pending=1
+    mv -fT -- "$stage/13" "$SHORTCUT_PATH" || { echo '快捷命令替换失败。' >&2; return 1; }
+    # 测试实际落盘路径；预览启动不会运行运维操作，也不会递归安装。
+    if reported=$(timeout -k 1 5 "$SHORTCUT_PATH" --version) && [[ "$reported" == "debian12menu.sh v$version" ]] &&
+        timeout -k 1 5 "$SHORTCUT_PATH" --preview <<< 0 >/dev/null; then
+        pending=0
+        echo "快捷命令 $SHORTCUT_PATH 已就绪（v$version）。"
+        return 0
+    fi
+
+    echo "快捷命令启动自检失败。" >&2
+    return 1
+)
 
 install_shortcut() {
-    if [[ "$PREVIEW_MODE" -eq 1 ]]; then
+    [[ "$PREVIEW_MODE" -eq 0 && ! -x "$SHORTCUT_PATH" ]] || return 0
+    if [[ $EUID -ne 0 ]]; then
+        echo "当前非 root 用户，跳过注册 $SHORTCUT_PATH。"
         return 0
     fi
-
-    if [[ -x "$SHORTCUT_PATH" ]]; then
-        return 0
-    fi
-
-    if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
-        echo -e "${YELLOW}提示：当前非 root 用户，跳过自动注册快捷指令 ${SHORTCUT_PATH}。${PLAIN}"
-        return 0
-    fi
-
     local self_path="${BASH_SOURCE[0]:-$0}"
-    if [[ -f "$self_path" && "$self_path" != /dev/fd/* && "$self_path" != /proc/*/fd/* ]]; then
-        if install -m 755 "$self_path" "$SHORTCUT_PATH"; then
-            echo -e "${GREEN}已自动注册快捷指令 ${SHORTCUT_PATH##*/}。${PLAIN}"
-        else
-            echo -e "${YELLOW}警告：复制脚本至 ${SHORTCUT_PATH} 失败，不影响本次运行。${PLAIN}"
-        fi
+    if [[ ! -f "$self_path" || "$self_path" == /dev/fd/* || "$self_path" == /proc/*/fd/* ]]; then
+        echo '请从本地脚本或仓库启动器运行，以注册快捷命令。'
         return 0
     fi
-
-    echo -e "${YELLOW}请从本地仓库运行 debian12menu.sh 以注册快捷指令。${PLAIN}"
+    if activate_shortcut "$self_path" install; then return 0; else [[ $? -eq 3 ]]; fi
 }
+
+fetch_and_apply_update() (
+    local work
+    work=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$work"' EXIT
+    fetch_menu_file "$UPDATE_URL.sha256" "$work/debian12menu.sh.sha256" &&
+        fetch_menu_file "$UPDATE_URL" "$work/debian12menu.sh" || return 1
+    # 只比较规范摘要行，不把远端清单中的路径交给 sha256sum 打开。
+    if ! (cd -- "$work" && set -o pipefail && [[ -s debian12menu.sh ]] &&
+        sha256sum debian12menu.sh | cmp -s -- debian12menu.sh.sha256 -); then
+        echo '菜单 SHA-256 校验失败，已保留现有快捷命令。' >&2
+        return 1
+    fi
+    activate_shortcut "$work/debian12menu.sh" update
+)
 
 update_self() {
     require_root || return 1
-
-    echo -e "${CYAN}正在检查 GitHub 上的菜单版本。${PLAIN}"
-    local tmp_script
-    tmp_script="$(mktemp)" || {
-        echo -e "${RED}创建临时文件失败。${PLAIN}"
-        return 1
-    }
-
-    if ! download_script_to_temp "$tmp_script"; then
-        rm -f "$tmp_script"
-        return 1
+    echo '正在检查 GitHub 上的菜单版本。'
+    if fetch_and_apply_update; then
+        exec "$SHORTCUT_PATH"
+    else
+        [[ $? -eq 3 ]]
     fi
-
-    local remote_ver
-    remote_ver="$(sed -n 's/^SCRIPT_VERSION="\(.*\)"$/\1/p' "$tmp_script" | head -n 1)"
-    if [[ -z "$remote_ver" ]]; then
-        echo -e "${RED}错误：无法从下载的脚本中解析 SCRIPT_VERSION，已放弃覆盖。${PLAIN}"
-        rm -f "$tmp_script"
-        return 1
-    fi
-
-    if [[ "$remote_ver" == "$SCRIPT_VERSION" ]]; then
-        echo -e "${GREEN}当前已是最新版本 (${SCRIPT_VERSION})，无需更新。${PLAIN}"
-        rm -f "$tmp_script"
-        return 0
-    fi
-
-    # 仅允许升级（remote_ver > SCRIPT_VERSION），防止远端旧版本覆盖降级
-    if [[ "$(printf '%s\n%s\n' "$SCRIPT_VERSION" "$remote_ver" | sort -V | tail -n 1)" != "$remote_ver" ]]; then
-        echo -e "${YELLOW}提示：远程版本 (${remote_ver}) 低于当前本地版本 (${SCRIPT_VERSION})，已跳过更新以防降级。${PLAIN}"
-        rm -f "$tmp_script"
-        return 0
-    fi
-
-    echo -e "${CYAN}发现新版本：当前 ${YELLOW}${SCRIPT_VERSION}${CYAN} -> 远程 ${GREEN}${remote_ver}${PLAIN}"
-    local update_confirm=""
-    read_menu_choice "确认覆盖更新并重启菜单？[y/N]: " update_confirm || update_confirm="N"
-    case "$update_confirm" in
-        y|Y) ;;
-        *)
-            echo -e "${YELLOW}已取消更新。${PLAIN}"
-            rm -f "$tmp_script"
-            return 0
-            ;;
-    esac
-
-    local next_script
-    if ! next_script="$(mktemp "${SHORTCUT_PATH}.XXXXXX")"; then
-        rm -f -- "$tmp_script"
-        return 1
-    fi
-
-    if [[ -f "$SHORTCUT_PATH" ]] && ! cp -a -- "$SHORTCUT_PATH" "${SHORTCUT_PATH}.bak"; then
-        rm -f -- "$tmp_script" "$next_script"
-        echo -e "${RED}备份现有快捷指令失败，已取消更新。${PLAIN}"
-        return 1
-    fi
-    if ! install -m 755 "$tmp_script" "$next_script" || ! mv -fT -- "$next_script" "$SHORTCUT_PATH"; then
-        rm -f -- "$tmp_script" "$next_script"
-        echo -e "${RED}覆盖更新 ${SHORTCUT_PATH} 失败。${PLAIN}"
-        return 1
-    fi
-    rm -f "$tmp_script"
-
-    echo -e "${GREEN}脚本已更新至 v${remote_ver}（旧版已备份至 ${SHORTCUT_PATH}.bak），正在重启菜单...${PLAIN}"
-    exec "$SHORTCUT_PATH"
 }
 
 # ==============================================================================
@@ -3167,7 +3180,7 @@ main_menu() {
 # ==============================================================================
 main() {
     init_runtime_mode "$@"
-    install_shortcut
+    install_shortcut || return 1
     main_menu
 }
 

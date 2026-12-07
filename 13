@@ -1,8 +1,30 @@
 #!/usr/bin/env bash
-set -e
+set -eu
+set -o pipefail
 
-menu_script="$(mktemp)"
-trap 'rm -f -- "$menu_script"' EXIT
-curl -fsSL -o "$menu_script" \
-    https://raw.githubusercontent.com/hicocos/debian-vps-menu/refs/heads/main/debian12menu.sh
-bash "$menu_script" "$@"
+base_url=https://raw.githubusercontent.com/hicocos/debian-vps-menu/refs/heads/main
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+fetch() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --proto '=https' --proto-redir '=https' -o "$work/$1" "$base_url/$1"
+    else
+        wget --max-redirect=0 -qO "$work/$1" "$base_url/$1"
+    fi
+}
+
+fetch debian12menu.sh.sha256
+fetch debian12menu.sh
+if ! (cd -- "$work" && [[ -s debian12menu.sh ]] &&
+    sha256sum debian12menu.sh | cmp -s -- debian12menu.sh.sha256 -); then
+    echo '菜单 SHA-256 校验失败，已取消启动。' >&2
+    exit 1
+fi
+script="$work/debian12menu.sh"
+pattern='^SCRIPT_VERSION="[0-9]+\.[0-9]+\.[0-9]+"$'
+if [[ $(head -n 1 -- "$script") != '#!/usr/bin/env bash' || ! $(grep -- '^SCRIPT_VERSION=' "$script") =~ $pattern ]] || ! bash -n "$script"; then
+    echo '菜单脚本格式、版本或 Bash 语法无效。' >&2
+    exit 1
+fi
+bash "$script" "$@"
